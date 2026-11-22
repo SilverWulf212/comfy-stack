@@ -2184,8 +2184,11 @@ const server = http.createServer(async (req, res) => {
 
     // GET / → dynamic index (paginated, optionally filtered)
     if (req.method === "GET" && p === "/") {
-      const pageNum = Math.max(1, Number(url.searchParams.get("p")) || 1);
-      const tagFilter = url.searchParams.get("tag") || null;
+      // Both values end up in a Redis cache key — bound them so a client can't mint unlimited/huge keys.
+      // Real tags are slugged to [a-z0-9-] (see slugifyTag); anything else can't match an image anyway.
+      const pageNum = Math.min(1000, Math.max(1, Number(url.searchParams.get("p")) || 1));
+      const rawTag = url.searchParams.get("tag") || "";
+      const tagFilter = rawTag === UNTAGGED_TOKEN || /^[a-z0-9-]{1,60}$/.test(rawTag) ? rawTag : null;
       // Cache key includes page + tag, only for the first 4 pages of unfiltered or the most common filter views
       const cacheKey = `stockgal:html:p${pageNum}:t${tagFilter || ""}`;
       const html = await cached(cacheKey, CACHE_HTML_TTL, async () => {
@@ -2292,7 +2295,8 @@ const server = http.createServer(async (req, res) => {
     // POST /api/download-zip
     if (req.method === "POST" && p === "/api/download-zip") {
       const body = await readJsonBody(req);
-      const files = (body.files || []).filter(f => typeof f === "string" && safeFilename(f) && existsSync(path.join(GALLERY_DIR, f)));
+      // dedupe + cap: otherwise one 1 MB request can name the same file tens of thousands of times
+      const files = [...new Set(Array.isArray(body.files) ? body.files.slice(0, 500) : [])].filter(f => typeof f === "string" && safeFilename(f) && existsSync(path.join(GALLERY_DIR, f)));
       if (!files.length) { res.writeHead(400); res.end("no valid files"); return; }
       res.writeHead(200, {
         "content-type": "application/zip",
